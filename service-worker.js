@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'flour-v34';
+const CACHE_VERSION = 'flour-v35';
 const CACHE_FILES = [
   './',
   './latest.json',
