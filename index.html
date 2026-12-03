@@ -3528,12 +3528,12 @@ validItems.forEach(it=>{
   
   // ✅ [تعديل] إنشاء إيداع جديد دائماً بدون دمج
   const _newTypeDep = {
-    id:uid(), person:p, carrier:carrier,
-    amount:total, originalAmount:total, typeName:t.name, qty:qty, originalQty:qty,
-    unitPrice:price, totalPrice:total, date:d, legacy:isLegacy,
-    note:total>0?'💰+🌾':'📦 كمية فقط', _usedQty:0, _usedMoney:0, _editedAt:Date.now(),
-    _partOfFreeDeposit: amountEntered > 0 && total > 0, _countedInCashbox: false
-  };
+  id:uid(), person:p, carrier:carrier,
+  amount:Number(total)||0, originalAmount:Number(total)||0, typeName:t.name, qty:Number(qty)||0, originalQty:Number(qty)||0,
+  unitPrice:Number(price)||0, totalPrice:Number(total)||0, date:d, legacy:isLegacy,
+  note:total>0?'💰+🌾':'📦 كمية فقط', _usedQty:0, _usedMoney:0, _editedAt:Date.now(),
+  _partOfFreeDeposit: (amountEntered > 0 && total > 0) ? true : false, _countedInCashbox: false
+};
   if(typeof _markAsNewAfterArchive === 'function') _markAsNewAfterArchive(_newTypeDep);
   db.deposits.push(_newTypeDep);
 
@@ -4262,8 +4262,16 @@ db.sales.forEach(s=>{ if(_isArch(s)) return; const items=s.items||[{typeName:s.t
 reportTotal += db.payments.filter(p => p._fromDeposit !== true && !_isArch(p)).reduce((a,p)=>a+p.amount,0);
 reportTotal += (db.exchanges||[]).filter(e=>e.diff>0 && e.method!=='دين' && !_isArch(e)).reduce((a,e)=>a+(+e.diff||0), 0);
 
-const _reportableDepsForHome = (db.deposits||[]).filter(d=>{ if(d._partOfFreeDeposit === true) return false; if(d.isWithdrawal||d.cashPayment||d.isCarry) return false; if(d.legacy === true) return false; if(d._archived) return false; if(_isArch(d)) return false; if(d.typeName && d.typeName !== ''){ const dTime = d.date ? new Date(d.date).getTime() : 0; const hasFreeLinked = (db.deposits||[]).some(free => { if(free === d) return false; if(free.typeName && free.typeName !== '') return false; if(!free._lastDepositInfo) return false; if(_cleanPerson(free.person) !== _cleanPerson(d.person)) return false; if(!free.date || !d.date) return false; const fTime = new Date(free.date).getTime(); return Math.abs(fTime - dTime) < 5000; }); if(hasFreeLinked) return false; } const origAmt = +d.originalAmount || +d.amount || 0; if(origAmt <= 0) return false; return true; });
-reportTotal += _reportableDepsForHome.reduce((a,d)=>{ const origAmt = +d.originalAmount || +d.amount || 0; return a + origAmt; }, 0);
+const _reportableDepsForHome = (db.deposits||[]).filter(d=>{ 
+    if(d._partOfFreeDeposit === true) return false; 
+    if(d.isWithdrawal||d.cashPayment||d.isCarry) return false; 
+    if(d.legacy === true) return false; 
+    if(d._archived) return false; 
+    if(_isArch(d)) return false; 
+    const origAmt = +d.originalAmount || +d.amount || 0; 
+    if(origAmt <= 0) return false; 
+    return true; 
+});reportTotal += _reportableDepsForHome.reduce((a,d)=>{ const origAmt = +d.originalAmount || +d.amount || 0; return a + origAmt; }, 0);
 reportTotal += (db.cashAdditions||[]).filter(c=>!c.isCarry && !c.fromExchange && !_isArch(c)).reduce((a,c)=>a+c.amount,0);
 const gs=db.sales.filter(s=>s.method==='هدية' && !_isArch(s)).reduce((a,s)=>a+(s.qty||0),0);
 // ✅ [تعديل] حساب ديون متبقية بنفس طريقة صفحة المطلوبين بالضبط
@@ -4359,8 +4367,17 @@ db.debts.filter(d=>d.manual && !d.fromDeposit && !d.fromExchange && d.typeName !
     const _totalPaid = db.payments.filter(x => x.person === _p && (x.typeName || 'دين يدوي') === _t).reduce((a,x)=>a+(+x.amount||0),0);
     if(_totalDebt - _totalPaid <= 0.01) return; // ✅ تخطي الدين المسدد
     rows.push({date:d.date,type:_t,qty:'',unitPrice:d.amount,buyer:_p,carrier:'—',amount:0,displayAmount:0,method:'دين يدوي',remQty:null,remMoney:null,hasQtyDeposit:false,hasMoneyDeposit:false});
-});  const _reportableDeps = (db.deposits||[]).filter(d=>{ if(_isArch(d)) return false; if(d._partOfFreeDeposit === true) return false; if(d.typeName && d.typeName !== ''){ const dTime = d.date ? new Date(d.date).getTime() : 0; const hasFreeLinked = (db.deposits||[]).some(free => { if(free === d) return false; if(free.typeName && free.typeName !== '') return false; if(!free._lastDepositInfo) return false; if(_cleanPerson(free.person) !== _cleanPerson(d.person)) return false; if(!free.date || !d.date) return false; const fTime = new Date(free.date).getTime(); return Math.abs(fTime - dTime) < 5000; }); if(hasFreeLinked) return false; } if(!(+d.originalAmount>0)) return false; if(d.isWithdrawal||d.cashPayment||d.isCarry) return false; if(d.legacy && d._showInReport !== true) return false; if(d.note&&(d.note.includes('رصيد مرحّل')||d.note.includes('رصيد مرحل'))) return false; if(d._archived) return false; return true; });
-const _aggregatedDeps = _aggregateFreeDeposits(_reportableDeps);
+});  
+const _reportableDeps = (db.deposits||[]).filter(d=>{ 
+    if(_isArch(d)) return false; 
+    if(d._partOfFreeDeposit === true) return false; 
+    if(d.isWithdrawal||d.cashPayment||d.isCarry) return false; 
+    if(d.legacy && d._showInReport !== true) return false; 
+    if(d.note&&(d.note.includes('رصيد مرحّل')||d.note.includes('رصيد مرحل'))) return false; 
+    if(d._archived) return false; 
+    if(!(+d.originalAmount>0)) return false; 
+    return true; 
+});const _aggregatedDeps = _aggregateFreeDeposits(_reportableDeps);
 _aggregatedDeps.forEach(d=>{ const amountFull = +d.originalAmount !== undefined ? +d.originalAmount : +d.amount; const info = d._lastDepositInfo || null; const itemsList = info && Array.isArray(info._itemsList) ? info._itemsList : []; const itemsValue = info ? +info._itemsValue || 0 : 0; const debtBefore = info ? +info._debtBefore || 0 : 0; const debtDeducted = info ? +info._debtDeducted || 0 : 0; const freeRemaining = info ? +info._freeRemaining || 0 : 0; const hasDetails = (info !== null && (itemsList.length > 0 || debtBefore > 0 || freeRemaining > 0)); const isAggregated = d._aggregatedIds && d._aggregatedIds.length > 1; const datesStr = isAggregated ? d._dates.map(x=>fmtShort(x)).join(' + ') : null; rows.push({ date:d.date,type:d.typeName||'💵 مبلغ حر',qty:d.originalQty||d.qty||'',unitPrice:d.unitPrice||'',buyer:d.person,carrier:d.carrier||'—',amount:amountFull,displayAmount:amountFull,method:'إيداع',remQty:null,remMoney:null,hasQtyDeposit:false,hasMoneyDeposit:false,_itemsList: hasDetails ? itemsList : null,_itemsValue: hasDetails ? itemsValue : null,_debtBefore: (hasDetails && debtBefore > 0) ? debtBefore : null,_debtDeducted: hasDetails ? debtDeducted : null,_freeRemaining: hasDetails ? freeRemaining : null,_hasDetails: hasDetails,_isAggregated: isAggregated,_aggregatedDates: datesStr,_aggregatedCount: isAggregated ? d._aggregatedIds.length : 0 }); });
 (db.cashAdditions||[]).filter(c=>!c.isCarry&&!c.fromExchange && !_isArch(c)).forEach(c=>{rows.push({date:c.date,type:'—',qty:'',unitPrice:'',buyer:c.note||'إضافة صندوق',carrier:'—',amount:c.amount,displayAmount:c.amount,method:'إضافات',remQty:null,remMoney:null,hasQtyDeposit:false,hasMoneyDeposit:false});});
 (db.exchanges||[]).filter(e=>!_isArch(e)).forEach(e=>{ (e.returnItems||[]).forEach(ri=>{rows.push({date:e.date,type:ri.typeName,qty:ri.qty,unitPrice:ri.unitPrice||0,buyer:e.buyer,carrier:e.carrier||'—',amount:0,displayAmount:0,method:'استرجاع',remQty:null,remMoney:null,hasQtyDeposit:false,hasMoneyDeposit:false});}); (e.swapItems||[]).forEach(si=>{rows.push({date:e.date,type:si.typeName,qty:si.qty,unitPrice:si.unitPrice||0,buyer:e.buyer,carrier:e.carrier||'—',amount:0,displayAmount:0,method:'تبديل',remQty:null,remMoney:null,hasQtyDeposit:false,hasMoneyDeposit:false});}); if(e.diff!==0){rows.push({date:e.date,type:'—',qty:'',unitPrice:'',buyer:e.buyer,carrier:'—',amount:0,displayAmount:0,method:'فرق',diffValue:e.diff,diffMethod:e.method,remQty:null,remMoney:null,hasQtyDeposit:false,hasMoneyDeposit:false});} });
