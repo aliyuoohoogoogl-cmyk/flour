@@ -4360,7 +4360,35 @@ const _isArch = (item) => {
 const wasselBals=computeWasselBalances();
 const rows=[];
 db.sales.forEach(s=>{ if(_isArch(s)) return; const items=s.items||[{typeName:s.typeName,qty:s.qty,unitPrice:s.unitPrice,total:s.total}]; const grossTotal=s.grossTotal||items.reduce((a,i)=>a+(i.total||0),0); const disc=s.discount||0; items.forEach(it=>{ const ratio=grossTotal>0?(it.total/grossTotal):0; const itemDisc=disc*ratio; const discountedTotal=Math.max(0,it.total-itemDisc); const discountedUnitPrice=it.qty>0?Math.round((discountedTotal/it.qty)*100)/100:0; let rB=null; if(s.method==='واصل'){const wKey=s.id + '|' + it.typeName;if(wasselBals[wKey]) rB=wasselBals[wKey];else rB=getSaleRemaining(s.buyer, it.typeName, s.date, s.id);} if(s.method==='واصل' && s.remByType && s.remByType[it.typeName]){const rb = s.remByType[it.typeName];rB = {mode: rb.mode, qty: rb.qty, money: rb.money, hasQtyDeposit: rb.hasQtyDeposit, hasMoneyDeposit: rb.hasMoneyDeposit};} let paidAmount=discountedTotal; let remAfterPaid=0; if(s.method==='دين'){const debtPart=(s.remaining && s.remaining>0) ? s.remaining : discountedTotal;remAfterPaid=debtPart;paidAmount=Math.max(0, discountedTotal - debtPart);} else if(s.method==='واصل'){paidAmount=0;remAfterPaid=rB ? (rB.money>0 ? rB.money : 0) : 0;} else if(s.method==='هدية'){paidAmount=0;remAfterPaid=0;} rows.push({date:s.date,type:it.typeName,qty:it.qty,unitPrice:discountedUnitPrice,buyer:s.buyer,carrier:s.carrier||'—',amount:paidAmount,displayAmount:paidAmount,method:s.method,remQty:rB?rB.qty:(it.remQty!==undefined?it.remQty:null),remMoney:rB?rB.money:(it.remMoney!==undefined?it.remMoney:remAfterPaid),hasQtyDeposit:rB?rB.hasQtyDeposit:(it.remQty>0),hasMoneyDeposit:rB?rB.hasMoneyDeposit:(remAfterPaid>0)}); }); });
-db.payments.filter(p => p._fromDeposit !== true && !_isArch(p)).forEach(p=>{rows.push({date:p.date,type:p.typeName||'—',qty:p.qty||'',unitPrice:'',buyer:p.person,carrier:'—',amount:p.amount,displayAmount:p.amount,method:'تسديد',remQty:null,remMoney:null,hasQtyDeposit:false,hasMoneyDeposit:false});});
+// ✅ دمج التسديدات في سطر واحد وإظهار الناقل
+const groupedPayments = {};
+db.payments.filter(p => p._fromDeposit !== true && !_isArch(p)).forEach(p => {
+    const key = `${_cleanPerson(p.person)}_${p.date}_${p.carrier || ''}`;
+    if(!groupedPayments[key]) {
+        groupedPayments[key] = { date: p.date, buyer: p.person, carrier: p.carrier || '—', amount: 0, types: new Set() };
+    }
+    groupedPayments[key].amount += p.amount;
+    if(p.typeName && p.typeName.trim()) groupedPayments[key].types.add(p.typeName);
+});
+Object.values(groupedPayments).forEach(gp => {
+    const typesStr = Array.from(gp.types).join(' + ') || 'تسديد';
+    const remainingDebt = debtBalance(gp.buyer); // ✅ حساب الباقي للشخص
+    rows.push({
+        date: gp.date,
+        type: typesStr,
+        qty: '',
+        unitPrice: '',
+        buyer: gp.buyer,
+        carrier: gp.carrier,
+        amount: gp.amount,
+        displayAmount: gp.amount,
+        method: 'تسديد',
+        remQty: null, 
+        remMoney: remainingDebt, // ✅ هذا اللي راح يطلع بحقل الباقي
+        hasQtyDeposit: false, 
+        hasMoneyDeposit: remainingDebt > 0 // ✅ عشان يطلع المبلغ بدل الشرطة
+    });
+});
 db.debts.filter(d=>d.manual && !d.fromDeposit && !d.fromExchange && d.typeName !== '(الباقي)' && !_isArch(d)).forEach(d=>{
     const _p = d.person; const _t = d.typeName || 'دين يدوي';
     const _totalDebt = db.debts.filter(x => x.person === _p && (x.typeName || 'دين يدوي') === _t).reduce((a,x)=>a+(+x.amount||0),0);
@@ -5208,10 +5236,9 @@ function _cleanupDeadData(){
   }
 }
 
-// ✅ دالة حذف الديون المسددة بالكامل (من الجهاز والسحابة)
 function _cleanupSettledDebts(){
   if(!db || !db.debts || !db.payments) return;
-  const persons = [...new Set([...db.debts.map(d=>d.person), ...db.payments.map(p=>p.person)])];
+  const persons = [...new Set(db.debts.map(d=>d.person))];
   persons.forEach(p => {
     const pd = db.debts.filter(d => d.person === p && d._settled !== true);
     const pp = db.payments.filter(x => x.person === p && x._settled !== true);
@@ -5221,6 +5248,8 @@ function _cleanupSettledDebts(){
       const tps = pp.filter(x => (x.typeName || 'بدون نوع') === type);
       const debtAmt = tds.reduce((a,d) => a + (+d.amount || 0), 0);
       const paidAmt = tps.reduce((a,x) => a + (+x.amount || 0), 0);
+      
+      // ✅ إخفاء آمن (بدون مسح فيزياوي من السحابة)
       if (debtAmt - paidAmt <= 0.01 && tds.length > 0) {
         tds.forEach(d => { d._settled = true; d._settledAt = Date.now(); d._editedAt = Date.now(); });
         tps.forEach(x => { x._settled = true; x._settledAt = Date.now(); x._editedAt = Date.now(); });
@@ -5675,8 +5704,10 @@ window.addEventListener('beforeunload', function(){ if(_saveTimer && currentUser
 // ═══════════════════════════════════════════════════════════
 // ✅ showApp + renderAll
 // ═══════════════════════════════════════════════════════════
-function renderAll(){ renderFlour(); renderSell(); renderBuyers(); renderDebt(); renderDeposit(); renderPay(); renderExpense(); renderHome(); renderCustomerPrices(); renderExchanges(); renderExItems(); renderDepositTypes(); renderStatement(); }
-function _upgradeAccount(){
+function renderAll(){ 
+  _cleanupSettledDebts(); // ✅ تنظيف وإخفاء الديون المسددة تلقائياً قبل رسم الشاشة
+  renderFlour(); renderSell(); renderBuyers(); renderDebt(); renderDeposit(); renderPay(); renderExpense(); renderHome(); renderCustomerPrices(); renderExchanges(); renderExItems(); renderDepositTypes(); renderStatement(); 
+}function _upgradeAccount(){
   if(!currentAccount) return false;
   let changed = false;
   const accs = getAccounts();
@@ -5983,6 +6014,12 @@ async function clearCloudOnly(){
 async function recalculateAll(){
   if(!confirm('🔄 سيتم تحديث الأرقام من البيانات المحلية.\n\n⚠️ التعديلات اليدوية على الطحين راح تبقى محفوظة\n\nمتابعة؟')) return;
   
+  // ✅ [إصلاح] فك تعليم "settled" عن كل الديون والتسديدات عشان نعيد الحساب من جديد
+  if(db.payments) db.payments.forEach(p => { p._settled = false; p._editedAt = Date.now(); });
+  if(db.debts) db.debts.forEach(d => { d._settled = false; d._editedAt = Date.now(); });
+  _cleanupSettledDebts(); // إعادة تطبيق الحذف الآمن
+
+  // جلب التعديلات اليدوية من السحابة أولاً (إذا في اتصال)
   // جلب التعديلات اليدوية من السحابة أولاً (إذا في اتصال)
   if(typeof cloudEnabled !== 'undefined' && cloudEnabled && navigator.onLine && !db._pendingUpload && cloudMetaRef){
     try{
