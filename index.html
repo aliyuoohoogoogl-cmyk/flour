@@ -3240,6 +3240,39 @@ let counter = 0; let totalDebt = 0; let totalPaid = 0; let totalRemaining = 0;
 ap.forEach(p=>{
   const pd = db.debts.filter(d=>d.person===p && d._settled !== true);
   const pp = db.payments.filter(x=>x.person===p && x._settled !== true);
+
+  // ✅ حساب المجاميع للشخص
+  const personTotalDebt = pd.reduce((a,d)=>a+(+d.amount||0),0);
+  const personTotalPaid = pp.reduce((a,x)=>a+(+x.amount||0),0);
+  const personRemaining = Math.max(0, personTotalDebt - personTotalPaid);
+
+  // ✅ إذا الشخص سدد شي → سطر واحد فقط بدون أنواع
+  if(personTotalPaid > 0.01){
+    const allDates = [...pd.map(d=>d.date), ...pp.map(x=>x.date)];
+    const lastDate = allDates.length ? allDates.sort().slice(-1)[0] : nowISO();
+    let carrierName = pp.find(x => x.carrier && x.carrier.trim())?.carrier;
+    if(!carrierName) carrierName = pd.find(d => d.carrier && d.carrier.trim())?.carrier;
+    if(!carrierName) carrierName = '—';
+
+    counter++; totalDebt += personTotalDebt; totalPaid += personTotalPaid; totalRemaining += personRemaining;
+
+    h+=`<tr class="deposit-row" style="background:#f0f9f2">
+      <td class="num">${counter}</td>
+      <td class="name">👤 <span style="color:#c0392b;font-weight:bold">${_escHtml(p)}</span></td>
+      <td class="type">💳 تسديد جزئي</td>
+      <td style="color:#7f8c8d;font-size:11px;text-align:center">${_escHtml(carrierName)}</td>
+      <td class="orig">—</td>
+      <td style="color:#27ae60;font-weight:bold;text-align:center">—</td>
+      <td class="money-o">${money(personTotalDebt)}</td>
+      <td class="used">${money(personTotalPaid)}</td>
+      <td class="money-r" style="color:#c0392b;font-weight:bold">${money(personRemaining)}</td>
+      <td class="time">${fmtShort(lastDate)}</td>
+      <td style="text-align:center"><button class="debt-edit-btn" onclick="openDebtEditModal('${pd[0]?.id||''}','${_escJs(p)}','${_escJs(pd[0]?.typeName||'')}')">✏️</button></td>
+    </tr>`;
+    return;
+  }
+
+  // ❌ ما عنده تسديد → نعرض الأنواع كما في السابق
   const allTypes = [...new Set([...pd.map(d=>d.typeName||'بدون نوع'),...pp.map(x=>x.typeName||'بدون نوع')])].filter(t => { const tds = pd.filter(d=>(d.typeName||'بدون نوع')===t); const tps = pp.filter(x=>(x.typeName||'بدون نوع')===t); const da = tds.reduce((a,d)=>a+d.amount,0); const pa = tps.reduce((a,x)=>a+x.amount,0); return (da - pa) > 0.01; });
   let pQty = 0; let pDebtAmt = 0; let pPaidAmt = 0; let pRemAmt = 0; let pTypeCount = 0;
   allTypes.forEach((type)=>{
@@ -4360,8 +4393,33 @@ const _isArch = (item) => {
 const wasselBals=computeWasselBalances();
 const rows=[];
 db.sales.forEach(s=>{ if(_isArch(s)) return; const items=s.items||[{typeName:s.typeName,qty:s.qty,unitPrice:s.unitPrice,total:s.total}]; const grossTotal=s.grossTotal||items.reduce((a,i)=>a+(i.total||0),0); const disc=s.discount||0; items.forEach(it=>{ const ratio=grossTotal>0?(it.total/grossTotal):0; const itemDisc=disc*ratio; const discountedTotal=Math.max(0,it.total-itemDisc); const discountedUnitPrice=it.qty>0?Math.round((discountedTotal/it.qty)*100)/100:0; let rB=null; if(s.method==='واصل'){const wKey=s.id + '|' + it.typeName;if(wasselBals[wKey]) rB=wasselBals[wKey];else rB=getSaleRemaining(s.buyer, it.typeName, s.date, s.id);} if(s.method==='واصل' && s.remByType && s.remByType[it.typeName]){const rb = s.remByType[it.typeName];rB = {mode: rb.mode, qty: rb.qty, money: rb.money, hasQtyDeposit: rb.hasQtyDeposit, hasMoneyDeposit: rb.hasMoneyDeposit};} let paidAmount=discountedTotal; let remAfterPaid=0; if(s.method==='دين'){const debtPart=(s.remaining && s.remaining>0) ? s.remaining : discountedTotal;remAfterPaid=debtPart;paidAmount=Math.max(0, discountedTotal - debtPart);} else if(s.method==='واصل'){paidAmount=0;remAfterPaid=rB ? (rB.money>0 ? rB.money : 0) : 0;} else if(s.method==='هدية'){paidAmount=0;remAfterPaid=0;} rows.push({date:s.date,type:it.typeName,qty:it.qty,unitPrice:discountedUnitPrice,buyer:s.buyer,carrier:s.carrier||'—',amount:paidAmount,displayAmount:paidAmount,method:s.method,remQty:rB?rB.qty:(it.remQty!==undefined?it.remQty:null),remMoney:rB?rB.money:(it.remMoney!==undefined?it.remMoney:remAfterPaid),hasQtyDeposit:rB?rB.hasQtyDeposit:(it.remQty>0),hasMoneyDeposit:rB?rB.hasMoneyDeposit:(remAfterPaid>0)}); }); });
-db.payments.filter(p => p._fromDeposit !== true && !_isArch(p)).forEach(p=>{rows.push({date:p.date,type:p.typeName||'—',qty:p.qty||'',unitPrice:'',buyer:p.person,carrier:'—',amount:p.amount,displayAmount:p.amount,method:'تسديد',remQty:null,remMoney:null,hasQtyDeposit:false,hasMoneyDeposit:false});});
-db.debts.filter(d=>d.manual && !d.fromDeposit && !d.fromExchange && d.typeName !== '(الباقي)' && !_isArch(d)).forEach(d=>{
+// ✅ دمج التسديد في سطر واحد بدون أنواع + الباقي + اسم الناقل
+const groupedPayments = {};
+db.payments.filter(p => p._fromDeposit !== true && !_isArch(p)).forEach(p => {
+    const key = `${_cleanPerson(p.person)}_${p.date}_${p.carrier || ''}`;
+    if(!groupedPayments[key]) {
+        groupedPayments[key] = { date: p.date, buyer: p.person, carrier: p.carrier || '—', amount: 0 };
+    }
+    groupedPayments[key].amount += p.amount;
+});
+Object.values(groupedPayments).forEach(gp => {
+    const remainingDebt = debtBalance(gp.buyer);
+    rows.push({
+        date: gp.date,
+        type: '—',
+        qty: '',
+        unitPrice: '',
+        buyer: gp.buyer,
+        carrier: gp.carrier,
+        amount: gp.amount,
+        displayAmount: gp.amount,
+        method: 'تسديد',
+        remQty: null,
+        remMoney: remainingDebt,
+        hasQtyDeposit: false,
+        hasMoneyDeposit: remainingDebt > 0
+    });
+});db.debts.filter(d=>d.manual && !d.fromDeposit && !d.fromExchange && d.typeName !== '(الباقي)' && !_isArch(d)).forEach(d=>{
     const _p = d.person; const _t = d.typeName || 'دين يدوي';
     const _totalDebt = db.debts.filter(x => x.person === _p && (x.typeName || 'دين يدوي') === _t).reduce((a,x)=>a+(+x.amount||0),0);
     const _totalPaid = db.payments.filter(x => x.person === _p && (x.typeName || 'دين يدوي') === _t).reduce((a,x)=>a+(+x.amount||0),0);
