@@ -3226,85 +3226,94 @@ if(it._over) row.classList.add('rem-error'); else row.classList.remove('rem-erro
 // ✅ [إصلاح] دوال المطلوبين + Popup التعديل
 // ═══════════════════════════════════════════════════════════
 function renderDebt(){
-const el=document.getElementById('debtList');
-if(!el) return;
-const flourNames = new Set((db.flourTypes||[]).map(t => _cleanType(t.name)));
-const allPersons=[...new Set([...db.debts.map(d=>d.person),...db.payments.map(p=>p.person)])].filter(p => !flourNames.has(_cleanType(p)));
-const ap=allPersons.filter(p=>debtBalance(p)>0.01);
-if(!ap.length){el.innerHTML='<div class="empty">لا توجد ديون</div>';return;}
-const dayNames=['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
-let h=`<div class="deposit-table-card">`;
-h+=`<div class="card-header"><div class="title">📋 المطلوبين (الديون)</div><div class="date-row"><div><b>📅:</b> ${fmt(nowISO())}</div><div><b>📆:</b> ${dayNames[new Date().getDay()]}</div></div></div>`;
-h+=`<table class="deposit-table"><tr><th>#</th><th>الاسم</th><th>النوع</th><th>🚛 الناقل</th><th>📦 مأخوذ</th><th>💵 سعر المفرد</th><th>💰 قيمته</th><th>✅ مسدد</th><th>💰 متبقي</th><th>📅 التاريخ</th><th></th></tr>`;
-let counter = 0; let totalDebt = 0; let totalPaid = 0; let totalRemaining = 0;
-ap.forEach(p=>{
-  const pd = db.debts.filter(d=>d.person===p && d._settled !== true);
-  const pp = db.payments.filter(x=>x.person===p && x._settled !== true);
+  const el=document.getElementById('debtList');
+  if(!el) return;
+  const flourNames = new Set((db.flourTypes||[]).map(t => _cleanType(t.name)));
+  const allPersons=[...new Set([...db.debts.map(d=>d.person),...db.payments.map(p=>p.person)])].filter(p => !flourNames.has(_cleanType(p)));
 
-  // ✅ حساب المجاميع للشخص
-  const personTotalDebt = pd.reduce((a,d)=>a+(+d.amount||0),0);
-  const personTotalPaid = pp.reduce((a,x)=>a+(+x.amount||0),0);
-  const personRemaining = Math.max(0, personTotalDebt - personTotalPaid);
-
-  // ✅ إذا الشخص سدد شي → سطر واحد فقط بدون أنواع
-  if(personTotalPaid > 0.01){
-    const allDates = [...pd.map(d=>d.date), ...pp.map(x=>x.date)];
-    const lastDate = allDates.length ? allDates.sort().slice(-1)[0] : nowISO();
-    let carrierName = pp.find(x => x.carrier && x.carrier.trim())?.carrier;
-    if(!carrierName) carrierName = pd.find(d => d.carrier && d.carrier.trim())?.carrier;
-    if(!carrierName) carrierName = '—';
-
-    counter++; totalDebt += personTotalDebt; totalPaid += personTotalPaid; totalRemaining += personRemaining;
-
-    h+=`<tr class="deposit-row" style="background:#f0f9f2">
-      <td class="num">${counter}</td>
-      <td class="name">👤 <span style="color:#c0392b;font-weight:bold">${_escHtml(p)}</span></td>
-      <td class="type">💳 تسديد جزئي</td>
-      <td style="color:#7f8c8d;font-size:11px;text-align:center">${_escHtml(carrierName)}</td>
-      <td class="orig">—</td>
-      <td style="color:#27ae60;font-weight:bold;text-align:center">—</td>
-      <td class="money-o">${money(personTotalDebt)}</td>
-      <td class="used">${money(personTotalPaid)}</td>
-      <td class="money-r" style="color:#c0392b;font-weight:bold">${money(personRemaining)}</td>
-      <td class="time">${fmtShort(lastDate)}</td>
-      <td style="text-align:center"><button class="debt-edit-btn" onclick="openDebtEditModal('${pd[0]?.id||''}','${_escJs(p)}','${_escJs(pd[0]?.typeName||'')}')">✏️</button></td>
-    </tr>`;
-    return;
-  }
-
-  // ❌ ما عنده تسديد → نعرض الأنواع كما في السابق
-  const allTypes = [...new Set([...pd.map(d=>d.typeName||'بدون نوع'),...pp.map(x=>x.typeName||'بدون نوع')])].filter(t => { const tds = pd.filter(d=>(d.typeName||'بدون نوع')===t); const tps = pp.filter(x=>(x.typeName||'بدون نوع')===t); const da = tds.reduce((a,d)=>a+d.amount,0); const pa = tps.reduce((a,x)=>a+x.amount,0); return (da - pa) > 0.01; });
-  let pQty = 0; let pDebtAmt = 0; let pPaidAmt = 0; let pRemAmt = 0; let pTypeCount = 0;
-  allTypes.forEach((type)=>{
-    const tds = pd.filter(d=>(d.typeName||'بدون نوع')===type);
-    const tps = pp.filter(x=>(x.typeName||'بدون نوع')===type);
-    const debtQty = tds.reduce((a,d)=>a+(d.qty||0),0);
-    const debtAmt = tds.reduce((a,d)=>a+d.amount,0);
-    const paidAmt = tps.reduce((a,x)=>a+x.amount,0);
-    const remAmt = Math.max(0, debtAmt - paidAmt);
-    let unitPrice = 0;
-    if(debtQty > 0){ unitPrice = debtAmt / debtQty; } else if(tds.length > 0 && tds[0].unitPrice){ unitPrice = +tds[0].unitPrice || 0; }
-    let carrierName = tds.find(d => d.carrier && d.carrier.trim())?.carrier;
-    if(!carrierName){ const saleId = tds.find(d => d.saleId)?.saleId; if(saleId){ const sale = db.sales.find(s => s.id === saleId); if(sale && sale.carrier && sale.carrier.trim()) carrierName = sale.carrier; } }
-    if(!carrierName) carrierName = '—';
-    const allDates = [...tds.map(d=>d.date), ...tps.map(x=>x.date)];
-    const lastDate = allDates.length ? allDates.sort().slice(-1)[0] : nowISO();
-    const nameHtml = remAmt > 0.01 ? `<span style="color:#c0392b;font-weight:bold">${_escHtml(p)}</span>` : `<span style="color:#666">${_escHtml(p)}</span>`;
-    const remHtml = remAmt > 0.01 ? `<span style="color:#c0392b;font-weight:bold">${money(remAmt)}</span>` : `<span style="color:#888">0</span>`;
-    const firstDebt = tds[0];
-    const debtId = firstDebt ? firstDebt.id : '';
-    counter++; totalDebt += debtAmt; totalPaid += paidAmt; totalRemaining += remAmt;
-    pQty += debtQty; pDebtAmt += debtAmt; pPaidAmt += paidAmt; pRemAmt += remAmt; pTypeCount++;
-    h+=`<tr class="deposit-row" data-debt-id="${debtId}"><td class="num">${counter}</td><td class="name">👤 ${nameHtml}</td><td class="type">🌾 ${_escHtml(type)}</td><td style="color:#7f8c8d;font-size:11px;text-align:center">${_escHtml(carrierName)}</td><td class="orig">${debtQty>0?money(debtQty):'—'}</td><td style="color:#27ae60;font-weight:bold;text-align:center">${unitPrice>0?money(Math.round(unitPrice*100)/100):'—'}</td><td class="money-o">${debtAmt>0?money(debtAmt):'—'}</td><td class="used">${paidAmt>0?money(paidAmt):'—'}</td><td class="money-r">${remHtml}</td><td class="time">${fmtShort(lastDate)}</td><td style="text-align:center"><button class="debt-edit-btn" onclick="openDebtEditModal('${debtId}','${_escJs(p)}','${_escJs(type)}')">✏️</button></td></tr>`;
+  // ✅ فلتر ذكي: يظهر الشخص إلا إذا كانت كل ديونه مسددة (_settled:true)
+  const ap = allPersons.filter(p => {
+    const pDebts = db.debts.filter(d => d.person === p);
+    if(pDebts.length === 0) return false;
+    const allSettled = pDebts.every(d => d._settled === true);
+    if(allSettled) return false;
+    const pPayments = db.payments.filter(x => x.person === p);
+    const totalDebt = pDebts.reduce((a,d) => a + (+d.amount || 0), 0);
+    const totalPaid = pPayments.reduce((a,x) => a + (+x.amount || 0), 0);
+    return (totalDebt - totalPaid) > 0.01;
   });
-  if(pTypeCount > 1){
-    h+=`<tr class="debt-summary-row" style="background:#fff3e0;border-top:2px solid #f39c12"><td style="text-align:center;color:#f39c12;font-size:14px">📊</td><td style="color:#8B4513">${_escHtml(p)}</td><td style="color:#f39c12">المجموع</td><td style="color:#ccc">—</td><td style="color:#2980b9;text-align:center;font-size:13px">${money(pQty)}</td><td style="color:#ccc;text-align:center">—</td><td style="color:#c0392b;text-align:center;font-size:13px">${money(pDebtAmt)}</td><td style="color:#27ae60;text-align:center;font-size:13px">${pPaidAmt>0?money(pPaidAmt):'—'}</td><td style="color:#e67e22;text-align:center;font-size:14px">${money(pRemAmt)}</td><td style="color:#ccc">—</td><td style="color:#ccc">—</td></tr>`;
-  }
-});
-h+=`</table>`;
-h+=`<div style="background:#faf0e6;border-radius:8px;padding:10px;margin-top:10px;font-size:12px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px"><div>📊 <b>الإجمالي:</b></div><div>دين: <b style="color:#c0392b">${money(totalDebt)}</b> د.ع</div><div>مسدد: <b style="color:#27ae60">${money(totalPaid)}</b> د.ع</div><div>متبقي: <b style="color:#e67e22;font-size:14px">${money(totalRemaining)}</b> د.ع</div></div>`;
-h+=`</div>`;
-el.innerHTML=h;
+
+  if(!ap.length){el.innerHTML='<div class="empty">لا توجد ديون</div>';return;}
+
+  const dayNames=['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
+  let h=`<div class="deposit-table-card">`;
+  h+=`<div class="card-header"><div class="title">📋 المطلوبين (الديون)</div><div class="date-row"><div><b>📅:</b> ${fmt(nowISO())}</div><div><b>📆:</b> ${dayNames[new Date().getDay()]}</div></div></div>`;
+  h+=`<table class="deposit-table"><tr><th>#</th><th>الاسم</th><th>النوع</th><th>🚛 الناقل</th><th>📦 مأخوذ</th><th>💵 سعر المفرد</th><th>💰 قيمته</th><th>✅ مسدد</th><th>💰 متبقي</th><th>📅 التاريخ</th><th></th></tr>`;
+
+  let counter = 0, totalDebt = 0, totalPaid = 0, totalRemaining = 0;
+
+  ap.forEach(p => {
+    const allD = db.debts.filter(d => d.person === p);
+    const allP = db.payments.filter(x => x.person === p);
+    const pTotalDebt = allD.reduce((a,d) => a + (+d.amount || 0), 0);
+    const pTotalPaid = allP.reduce((a,x) => a + (+x.amount || 0), 0);
+    const pRemaining = Math.max(0, pTotalDebt - pTotalPaid);
+
+    // ✅ إذا سدد شي → سطر واحد فقط
+    if(pTotalPaid > 0.01){
+      let carrierName = allP.find(x => x.carrier && x.carrier.trim())?.carrier;
+      if(!carrierName) carrierName = allD.find(d => d.carrier && d.carrier.trim())?.carrier;
+      if(!carrierName) carrierName = '—';
+      const allDates = [...allD.map(d=>d.date), ...allP.map(x=>x.date)];
+      const lastDate = allDates.length ? allDates.sort().slice(-1)[0] : nowISO();
+
+      counter++;
+      totalDebt += pTotalDebt;
+      totalPaid += pTotalPaid;
+      totalRemaining += pRemaining;
+
+      h += `<tr class="deposit-row" style="background:#f0f9f2"><td class="num">${counter}</td><td class="name">👤 <span style="color:#c0392b;font-weight:bold">${_escHtml(p)}</span></td><td class="type">💳 تسديد جزئي</td><td style="color:#7f8c8d;font-size:11px;text-align:center">${_escHtml(carrierName)}</td><td class="orig">—</td><td style="color:#27ae60;font-weight:bold;text-align:center">—</td><td class="money-o">${money(pTotalDebt)}</td><td class="used">${money(pTotalPaid)}</td><td class="money-r" style="color:#c0392b;font-weight:bold">${money(pRemaining)}</td><td class="time">${fmtShort(lastDate)}</td><td style="text-align:center">—</td></tr>`;
+      return;
+    }
+
+    // ما سدد شي - نعرض الأنواع
+    const allTypes = [...new Set(allD.map(d => d.typeName || 'بدون نوع'))];
+    let pQty = 0, pDebtAmt = 0, pTypeCount = 0;
+
+    allTypes.forEach(type => {
+      const tds = allD.filter(d => (d.typeName || 'بدون نوع') === type);
+      const debtQty = tds.reduce((a,d) => a + (d.qty || 0), 0);
+      const debtAmt = tds.reduce((a,d) => a + (+d.amount || 0), 0);
+      if(debtAmt <= 0.01) return;
+
+      let unitPrice = 0;
+      if(debtQty > 0) unitPrice = debtAmt / debtQty;
+      else if(tds.length > 0 && tds[0].unitPrice) unitPrice = +tds[0].unitPrice || 0;
+
+      let carrierName = tds.find(d => d.carrier && d.carrier.trim())?.carrier || '—';
+      const lastDate = tds.length ? tds.map(d=>d.date).sort().slice(-1)[0] : nowISO();
+      const firstDebt = tds[0];
+      const debtId = firstDebt ? firstDebt.id : '';
+
+      counter++;
+      totalDebt += debtAmt;
+      totalRemaining += debtAmt;
+      pQty += debtQty;
+      pDebtAmt += debtAmt;
+      pTypeCount++;
+
+      h += `<tr class="deposit-row" data-debt-id="${debtId}"><td class="num">${counter}</td><td class="name">👤 <span style="color:#c0392b;font-weight:bold">${_escHtml(p)}</span></td><td class="type">🌾 ${_escHtml(type)}</td><td style="color:#7f8c8d;font-size:11px;text-align:center">${_escHtml(carrierName)}</td><td class="orig">${debtQty>0?money(debtQty):'—'}</td><td style="color:#27ae60;font-weight:bold;text-align:center">${unitPrice>0?money(Math.round(unitPrice*100)/100):'—'}</td><td class="money-o">${money(debtAmt)}</td><td class="used">—</td><td class="money-r">${money(debtAmt)}</td><td class="time">${fmtShort(lastDate)}</td><td style="text-align:center"><button class="debt-edit-btn" onclick="openDebtEditModal('${debtId}','${_escJs(p)}','${_escJs(type)}')">✏️</button></td></tr>`;
+    });
+
+    if(pTypeCount > 1){
+      h += `<tr class="debt-summary-row" style="background:#fff3e0;border-top:2px solid #f39c12"><td style="text-align:center;color:#f39c12;font-size:14px">📊</td><td style="color:#8B4513">${_escHtml(p)}</td><td style="color:#f39c12">المجموع</td><td style="color:#ccc">—</td><td style="color:#2980b9;text-align:center;font-size:13px">${money(pQty)}</td><td style="color:#ccc;text-align:center">—</td><td style="color:#c0392b;text-align:center;font-size:13px">${money(pDebtAmt)}</td><td style="color:#ccc;text-align:center">—</td><td style="color:#e67e22;text-align:center;font-size:14px">${money(pDebtAmt)}</td><td style="color:#ccc">—</td><td style="color:#ccc">—</td></tr>`;
+    }
+  });
+
+  h += `</table>`;
+  h += `<div style="background:#faf0e6;border-radius:8px;padding:10px;margin-top:10px;font-size:12px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px"><div>📊 <b>الإجمالي:</b></div><div>دين: <b style="color:#c0392b">${money(totalDebt)}</b> د.ع</div><div>مسدد: <b style="color:#27ae60">${money(totalPaid)}</b> د.ع</div><div>متبقي: <b style="color:#e67e22;font-size:14px">${money(totalRemaining)}</b> د.ع</div></div>`;
+  h += `</div>`;
+  el.innerHTML = h;
 }
 
 function openDebtEditModal(debtId, person, typeName){
