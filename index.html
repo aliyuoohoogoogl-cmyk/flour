@@ -2323,16 +2323,9 @@ function markDeleted(cat,id){ if(!db)return; if(!db._deleted)db._deleted={}; if(
 function debtBalance(p){
   const pd = db.debts.filter(d=>d.person===p && d._settled !== true);
   const pp = db.payments.filter(x=>x.person===p && x._settled !== true);
-  const allTypes = [...new Set([...pd.map(d=>d.typeName||'بدون نوع'), ...pp.map(x=>x.typeName||'بدون نوع')])];
-  let totalRem = 0;
-  allTypes.forEach(type => {
-    const tds = pd.filter(d=>(d.typeName||'بدون نوع')===type);
-    const tps = pp.filter(x=>(x.typeName||'بدون نوع')===type);
-    const debtAmt = tds.reduce((a,d)=>a+d.amount,0);
-    const paidAmt = tps.reduce((a,x)=>a+x.amount,0);
-    totalRem += Math.max(0, debtAmt - paidAmt);
-  });
-  return totalRem;
+  const totalDebt = pd.reduce((a,d) => a + (+d.amount || 0), 0);
+  const totalPaid = pp.reduce((a,x) => a + (+x.amount || 0), 0);
+  return Math.max(0, totalDebt - totalPaid);
 }
 
 function editDateTime(type,id){
@@ -3596,9 +3589,8 @@ if(debtDeducted > 0){
   
   // ✅ نوزع المبلغ على أنواع الديون (مثل addPayment) عشان debtBalance يقرأه صح
   const personDebts = db.debts
-    .filter(x => _cleanPerson(x.person) === bC && +x.amount > 0.01 && x._settled !== true)
+    .filter(x => _cleanPerson(x.person) === _cleanPerson(p) && +x.amount > 0.01 && x._settled !== true)
     .sort((a,b) => (a.date||'').localeCompare(b.date||''));
-  
   if(personDebts.length > 0){
     // نحسب المتبقي لكل نوع
     const typedPaid = {};
@@ -5278,21 +5270,21 @@ function _cleanupDeadData(){
 // ✅ دالة حذف الديون المسددة بالكامل (من الجهاز والسحابة)
 function _cleanupSettledDebts(){
   if(!db || !db.debts || !db.payments) return;
-  const persons = [...new Set([...db.debts.map(d=>d.person), ...db.payments.map(p=>p.person)])];
+  const persons = [...new Set(db.debts.map(d=>d.person))];
   persons.forEach(p => {
     const pd = db.debts.filter(d => d.person === p && d._settled !== true);
     const pp = db.payments.filter(x => x.person === p && x._settled !== true);
-    const allTypes = [...new Set([...pd.map(d => d.typeName || 'بدون نوع'), ...pp.map(x => x.typeName || 'بدون نوع')])];
-    allTypes.forEach(type => {
-      const tds = pd.filter(d => (d.typeName || 'بدون نوع') === type);
-      const tps = pp.filter(x => (x.typeName || 'بدون نوع') === type);
-      const debtAmt = tds.reduce((a,d) => a + (+d.amount || 0), 0);
-      const paidAmt = tps.reduce((a,x) => a + (+x.amount || 0), 0);
-      if (debtAmt - paidAmt <= 0.01 && tds.length > 0) {
-        tds.forEach(d => { d._settled = true; d._settledAt = Date.now(); d._editedAt = Date.now(); });
-        tps.forEach(x => { x._settled = true; x._settledAt = Date.now(); x._editedAt = Date.now(); });
-      }
-    });
+    if(pd.length === 0) return;
+
+    // ✅ نحسب الإجمالي فقط (بدون مقارنة أسماء الأنواع)
+    const totalDebt = pd.reduce((a,d) => a + (+d.amount || 0), 0);
+    const totalPaid = pp.reduce((a,x) => a + (+x.amount || 0), 0);
+    const totalRem = Math.max(0, totalDebt - totalPaid);
+
+    if (totalRem <= 0.01) {
+      pd.forEach(d => { if(d._settled !== true) { d._settled = true; d._settledAt = Date.now(); d._editedAt = Date.now(); } });
+      pp.forEach(x => { if(x._settled !== true) { x._settled = true; x._settledAt = Date.now(); x._editedAt = Date.now(); } });
+    }
   });
 }
 
