@@ -2074,6 +2074,12 @@ _isReceivingUpdate = true;
 // ✅ إزالة السجلات المحذوفة من الذاكرة المحلية
 if(cloudDeletedIds.size > 0){
     db[category] = (db[category] || []).filter(x => !cloudDeletedIds.has(x.id));
+    // ✅ تتبع التومبستون محلياً حتى لو احتجنا نرفعه مرة ثانية
+    if(!db._deleted) db._deleted = {};
+    if(!db._deleted[category]) db._deleted[category] = [];
+    cloudDeletedIds.forEach(id => {
+      if(!db._deleted[category].includes(id)) db._deleted[category].push(id);
+    });
 }
 
 const merged = new Map(); 
@@ -5276,14 +5282,25 @@ function _cleanupSettledDebts(){
     const pp = db.payments.filter(x => x.person === p && x._settled !== true);
     if(pd.length === 0) return;
 
-    // ✅ نحسب الإجمالي فقط (بدون مقارنة أسماء الأنواع)
     const totalDebt = pd.reduce((a,d) => a + (+d.amount || 0), 0);
     const totalPaid = pp.reduce((a,x) => a + (+x.amount || 0), 0);
     const totalRem = Math.max(0, totalDebt - totalPaid);
 
-    if (totalRem <= 0.01) {
-      pd.forEach(d => { if(d._settled !== true) { d._settled = true; d._settledAt = Date.now(); d._editedAt = Date.now(); } });
-      pp.forEach(x => { if(x._settled !== true) { x._settled = true; x._settledAt = Date.now(); x._editedAt = Date.now(); } });
+    // ✅ إذا سدد بالكامل: احذف الدين نهائياً من الجهاز والسحابة
+    if (totalDebt > 0 && totalRem <= 0.01) {
+      const toDelete = new Set();
+      pd.forEach(d => {
+        markDeleted('debts', d.id); // ✅ علامة حذف للسحابة
+        toDelete.add(d.id);
+      });
+      // ✅ إزالة من الذاكرة المحلية
+      db.debts = db.debts.filter(d => !toDelete.has(d.id));
+      // ✅ تحديث التسديدات (تبقى للسجل والصندوق)
+      pp.forEach(x => {
+        x._settled = true;
+        x._settledAt = Date.now();
+        x._editedAt = Date.now();
+      });
     }
   });
 }
@@ -5368,26 +5385,34 @@ async function _doUpload(){
       if(!ref) continue;
       
       // ✅ [إصلاح حرج] لا تحذف بيانات السحابة أبداً إذا كان الجهاز المحلي فاضي
-if(items.length === 0){
-  continue; // تخطى الرفع، بس لا تمسح السحابة!
+// ✅ [إصلاح حرج] رفع التومبستون أولاً — حتى لو كانت المصفوفة فاضية
+const deletedItems = (db._deleted && db._deleted[category]) || [];
+if(deletedItems.length > 0){
+  let delBatchCount = 0;
+  let delBatch = _firestoreDB.batch();
+  for(const delId of deletedItems){
+    delBatch.set(ref.doc(delId), { 
+      id: delId, 
+      _deleted: true, 
+      _lastActionBy: _deviceId, 
+      _uploadedAt: Date.now() 
+    });
+    delBatchCount++;
+    if(delBatchCount >= 400){
+      await delBatch.commit();
+      delBatch = _firestoreDB.batch();
+      delBatchCount = 0;
+    }
+  }
+  if(delBatchCount > 0){
+    await delBatch.commit();
+  }
 }
-      
-      const deletedItems = (db._deleted && db._deleted[category]) || [];
-      if(deletedItems.length > 0){
-        let delBatchCount = 0;
-        let delBatch = _firestoreDB.batch();
-        for(const delId of deletedItems){
-          delBatch.set(ref.doc(delId), { 
-            id: delId, 
-            _deleted: true, 
-            _deletedAt: Date.now(),
-            _lastActionBy: _deviceId 
-          }, { merge: true });
-          delBatchCount++;
-          if(delBatchCount >= 400){ await delBatch.commit(); delBatch = _firestoreDB.batch(); delBatchCount = 0; }
-        }
-        if(delBatchCount > 0) await delBatch.commit();
-      }
+
+// ✅ الآن نتخطى الرفع العادي إذا كانت المصفوفة فاضية
+if(items.length === 0){
+  continue;
+}
       
       const changedItems = items.filter(item => {
         if(!item || !item.id) return false;
