@@ -3232,15 +3232,13 @@ function renderDebt(){
 
   // ✅ فلتر ذكي: يظهر الشخص إلا إذا كانت كل ديونه مسددة (_settled:true)
   const ap = allPersons.filter(p => {
-    const pDebts = db.debts.filter(d => d.person === p);
-    if(pDebts.length === 0) return false;
-    const allSettled = pDebts.every(d => d._settled === true);
-    if(allSettled) return false;
-    const pPayments = db.payments.filter(x => x.person === p);
-    const totalDebt = pDebts.reduce((a,d) => a + (+d.amount || 0), 0);
-    const totalPaid = pPayments.reduce((a,x) => a + (+x.amount || 0), 0);
-    return (totalDebt - totalPaid) > 0.01;
-  });
+  const pDebts = db.debts.filter(d => d.person === p && d._settled !== true);
+  if(pDebts.length === 0) return false;
+  const pPayments = db.payments.filter(x => x.person === p && x._settled !== true);
+  const totalDebt = pDebts.reduce((a,d) => a + (+d.amount || 0), 0);
+  const totalPaid = pPayments.reduce((a,x) => a + (+x.amount || 0), 0);
+  return (totalDebt - totalPaid) > 0.01;
+});
 
   if(!ap.length){el.innerHTML='<div class="empty">لا توجد ديون</div>';return;}
 
@@ -3252,8 +3250,8 @@ function renderDebt(){
   let counter = 0, totalDebt = 0, totalPaid = 0, totalRemaining = 0;
 
   ap.forEach(p => {
-    const allD = db.debts.filter(d => d.person === p);
-    const allP = db.payments.filter(x => x.person === p);
+    const allD = db.debts.filter(d => d.person === p && d._settled !== true);
+const allP = db.payments.filter(x => x.person === p && x._settled !== true);
     const pTotalDebt = allD.reduce((a,d) => a + (+d.amount || 0), 0);
     const pTotalPaid = allP.reduce((a,x) => a + (+x.amount || 0), 0);
     const pRemaining = Math.max(0, pTotalDebt - pTotalPaid);
@@ -3316,11 +3314,11 @@ function renderDebt(){
 }
 
 function openDebtEditModal(debtId, person, typeName){
-  const matchingDebts = db.debts.filter(d => d.person === person && (d.typeName || 'بدون نوع') === typeName);
-  if(!matchingDebts.length){ toast('❌ ما وجدت السجلات', true); return; }
+  const matchingDebts = db.debts.filter(d => d.person === person && (d.typeName || 'بدون نوع') === typeName && d._settled !== true);
+  if(!matchingDebts.length){ toast('❌ ما وجدت السجلات النشطة', true); return; }
   const firstDebt = matchingDebts[0];
-  const debtQty = matchingDebts.reduce((a,d)=>a+(d.qty||0),0);
-  const debtAmt = matchingDebts.reduce((a,d)=>a+d.amount,0);
+  const debtQty = matchingDebts.reduce((a,d)=>a+(+d.qty||0),0);
+  const debtAmt = matchingDebts.reduce((a,d)=>a+(+d.amount||0),0);
   const unitPrice = debtQty > 0 ? (debtAmt / debtQty) : (firstDebt.unitPrice || 0);
   const oldModal = document.getElementById('debtEditModal');
   if(oldModal) oldModal.remove();
@@ -3348,36 +3346,55 @@ function autoCalcDebtEdit(source){
 
 function saveDebtEdit(origPerson, origType){
   const newPerson = (document.getElementById('debtEditPerson')?.value || '').trim();
-  const newType = (document.getElementById('debtEditType')?.value || '').trim();
+  const newTypeRaw = (document.getElementById('debtEditType')?.value || '').trim();
   const newQty = parseFloat(document.getElementById('debtEditQty')?.value) || 0;
   const newPrice = parseFloat(document.getElementById('debtEditPrice')?.value) || 0;
   const newAmount = parseFloat(document.getElementById('debtEditAmount')?.value) || 0;
   if(!newPerson){ toast('❌ اكتب اسم صحيح', true); return; }
-  if(!newType){ toast('❌ اكتب نوع صحيح', true); return; }
+  if(!newTypeRaw){ toast('❌ اكتب نوع صحيح', true); return; }
   if(newAmount <= 0){ toast('❌ الإجمالي لازم أكبر من صفر', true); return; }
-  const matchingDebts = db.debts.filter(d => d.person === origPerson && (d.typeName || 'بدون نوع') === origType);
+  const newType = newTypeRaw === 'بدون نوع' ? '' : newTypeRaw;
+
+  // ✅ الديون النشطة فقط
+  const matchingDebts = db.debts.filter(d => d.person === origPerson && (d.typeName || 'بدون نوع') === origType && d._settled !== true);
   if(!matchingDebts.length){ toast('❌ ما وجدت السجلات', true); return; }
-  if(matchingDebts.length === 1){
-    const d = matchingDebts[0];
-    d.person = newPerson; d.typeName = newType; d.qty = newQty; d.unitPrice = newPrice; d.amount = newAmount; d._editedAt = Date.now();
-  } else {
-    const totalQty = matchingDebts.reduce((a,d)=>a+(d.qty||0),0);
-    matchingDebts.forEach(d => {
-      d.person = newPerson; d.typeName = newType;
-      if(totalQty > 0){ const ratio = (d.qty || 0) / totalQty; d.qty = newQty * ratio; d.unitPrice = newPrice; d.amount = newAmount * ratio; }
-      else { d.qty = newQty / matchingDebts.length; d.unitPrice = newPrice; d.amount = newAmount / matchingDebts.length; }
-      d._editedAt = Date.now();
+
+  // ✅ ندمج السجلات النشطة بسجل واحد نظيف بدون كسور
+  const first = matchingDebts[0];
+  first.person = newPerson;
+  first.typeName = newType;
+  first.qty = newQty;
+  first.unitPrice = newPrice;
+  first.amount = newAmount;
+  first._editedAt = Date.now();
+
+  // حذف السجلات النشطة الزائدة
+  for(let i = 1; i < matchingDebts.length; i++){
+    markDeleted('debts', matchingDebts[i].id);
+    const idx = db.debts.findIndex(x => x.id === matchingDebts[i].id);
+    if(idx !== -1) db.debts.splice(idx, 1);
+  }
+
+  // ✅ إذا تغير الاسم أو النوع نحدّث التسديدات المرتبطة
+  if(newPerson !== origPerson || (origType || 'بدون نوع') !== (newTypeRaw || 'بدون نوع')){
+    db.payments.forEach(pay => {
+      if(pay.person === origPerson && (pay.typeName || 'بدون نوع') === origType && pay._settled !== true){
+        pay.person = newPerson;
+        pay.typeName = newType;
+        pay._editedAt = Date.now();
+      }
     });
   }
+
   save(); closeDebtEditModal(); renderDebt(); renderHome();
   toast('✅ تم حفظ التعديل');
 }
 
 function deleteDebtEdit(debtId, origPerson, origType){
-  if(!confirm('حذف كل الديون لهذا الشخص/النوع؟')) return;
-  const matchingDebts = db.debts.filter(d => d.person === origPerson && (d.typeName || 'بدون نوع') === origType);
+  if(!confirm('حذف كل الديون النشطة لهذا الشخص/النوع؟')) return;
+  const matchingDebts = db.debts.filter(d => d.person === origPerson && (d.typeName || 'بدون نوع') === origType && d._settled !== true);
   matchingDebts.forEach(d => markDeleted('debts', d.id));
-  db.debts = db.debts.filter(d => !(d.person === origPerson && (d.typeName || 'بدون نوع') === origType));
+  db.debts = db.debts.filter(d => !(d.person === origPerson && (d.typeName || 'بدون نوع') === origType && d._settled !== true));
   save(); closeDebtEditModal(); renderDebt(); renderHome();
   toast('✅ تم الحذف');
 }
@@ -5286,20 +5303,21 @@ function _cleanupSettledDebts(){
     const totalPaid = pp.reduce((a,x) => a + (+x.amount || 0), 0);
     const totalRem = Math.max(0, totalDebt - totalPaid);
 
-    // ✅ إذا سدد بالكامل: احذف الدين نهائياً من الجهاز والسحابة
+    // ✅ إخفاء آمن (settled) بدل الحذف الفيزيائي عشان ما يرجع من السحابة
     if (totalDebt > 0 && totalRem <= 0.01) {
-      const toDelete = new Set();
       pd.forEach(d => {
-        markDeleted('debts', d.id); // ✅ علامة حذف للسحابة
-        toDelete.add(d.id);
+        if(d._settled !== true) {
+          d._settled = true;
+          d._settledAt = Date.now();
+          d._editedAt = Date.now();
+        }
       });
-      // ✅ إزالة من الذاكرة المحلية
-      db.debts = db.debts.filter(d => !toDelete.has(d.id));
-      // ✅ تحديث التسديدات (تبقى للسجل والصندوق)
       pp.forEach(x => {
-        x._settled = true;
-        x._settledAt = Date.now();
-        x._editedAt = Date.now();
+        if(x._settled !== true) {
+          x._settled = true;
+          x._settledAt = Date.now();
+          x._editedAt = Date.now();
+        }
       });
     }
   });
@@ -5578,8 +5596,24 @@ if(isLocked && archivedCats.includes(category)){
   continue; 
 }        const localList = Array.isArray(db[category]) ? db[category] : [];
         const cloudIds = new Set(cloudList.map(x => x.id));
-        const mergedList = [...cloudList];
-        localList.forEach(localItem => { if(!localItem || !localItem.id) return; if(cloudIds.has(localItem.id)) return; if(db._archiveCutoff && localItem.date){ try{ if(new Date(localItem.date).getTime() <= db._archiveCutoff) return; }catch(e){} } mergedList.push(localItem); });
+const localMap = new Map();
+localList.forEach(x => { if(x && x.id) localMap.set(x.id, x); });
+
+// ✅ نبدأ بالسحابة، لكن نحافظ على _settled=true من المحلي
+const mergedList = cloudList.map(cloudItem => {
+  const localItem = localMap.get(cloudItem.id);
+  if(localItem && localItem._settled === true && cloudItem._settled !== true){
+    return { ...cloudItem, _settled: true, _settledAt: localItem._settledAt || Date.now() };
+  }
+  return cloudItem;
+});
+
+localList.forEach(localItem => {
+  if(!localItem || !localItem.id) return;
+  if(cloudIds.has(localItem.id)) return;
+  if(db._archiveCutoff && localItem.date){ try{ if(new Date(localItem.date).getTime() <= db._archiveCutoff) return; }catch(e){} }
+  mergedList.push(localItem);
+});
         if(category === 'sales' || category === 'payments' || category === 'deposits' || category === 'expenses' || category === 'exchanges' || category === 'cashAdditions'){ mergedList.sort((a,b) => String(a.date || '').localeCompare(String(b.date || ''))); }
         db[category] = mergedList;
       }
